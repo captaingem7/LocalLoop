@@ -89,8 +89,14 @@ Admin routes (need the `x-admin-token` header):
 
 ```
 GET    /api/admin/stats
+GET    /api/admin/guides               guides waiting for approval
+PATCH  /api/admin/guides/:id           body: { "action": "approve" | "reject" }
 PATCH  /api/bookings/:bookingCode      body: { "status": "CONFIRMED" | "COMPLETED" | "CANCELLED" }
 ```
+
+### Approving new guides
+
+New guide sign-ups are hidden until you approve them. Open `https://your-site.netlify.app/#admin`, enter your `ADMIN_TOKEN`, and approve or reject each profile.
 
 Example:
 
@@ -113,7 +119,7 @@ Destination photos come from Wikimedia Commons, and each place page links to its
 
 ## Roadmap
 
-- Guide login and verification
+- Guide login and identity verification
 - Email or SMS booking confirmations
 - Maps and meeting points
 - Move data from Netlify Blobs to a real database

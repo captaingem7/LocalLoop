@@ -73,15 +73,25 @@ app.get('/api/guides',(req,res)=>{
 });
 app.get('/api/guides/:id',(req,res)=>{
  const g=db.prepare('SELECT * FROM guides WHERE id=?').get(req.params.id);
- if(!g)return res.status(404).json({error:'Guide not found'});
+ if(!g||g.available!==1)return res.status(404).json({error:'Guide not found'});
  res.json({...g,languages:g.languages.split(','),specialties:g.specialties.split(',')});
 });
 app.post('/api/guides',(req,res)=>{
  const {name,city,languages,experience,price,specialties,bio}=req.body;
  if(!name||!city||!languages||!experience||!price||!specialties||!bio)return res.status(400).json({error:'All fields are required'});
- const r=db.prepare('INSERT INTO guides(name,city,languages,experience,price,specialties,bio) VALUES(?,?,?,?,?,?,?)')
+ const r=db.prepare('INSERT INTO guides(name,city,languages,experience,price,specialties,bio,available) VALUES(?,?,?,?,?,?,?,0)')
    .run(name,city,Array.isArray(languages)?languages.join(','):languages,experience,Number(price),Array.isArray(specialties)?specialties.join(','):specialties,bio);
- res.status(201).json({id:r.lastInsertRowid,message:'Guide created'});
+ res.status(201).json({id:r.lastInsertRowid,message:'Thanks! Your profile was submitted and will appear after it is approved.'});
+});
+app.get('/api/admin/guides',requireAdmin,(req,res)=>{
+ const rows=db.prepare('SELECT * FROM guides WHERE available=0').all();
+ res.json(rows.map(g=>({...g,languages:g.languages.split(','),specialties:g.specialties.split(',')})));
+});
+app.patch('/api/admin/guides/:id',requireAdmin,(req,res)=>{
+ const {action}=req.body;
+ if(action==='approve'){const r=db.prepare('UPDATE guides SET available=1 WHERE id=?').run(req.params.id);return r.changes?res.json({message:'Guide approved'}):res.status(404).json({error:'Guide not found'})}
+ if(action==='reject'){const r=db.prepare('DELETE FROM guides WHERE id=? AND available=0').run(req.params.id);return r.changes?res.json({message:'Guide rejected'}):res.status(404).json({error:'Guide not found'})}
+ res.status(400).json({error:'Invalid action'});
 });
 app.get('/api/packages',(req,res)=>{
  const rows=db.prepare('SELECT * FROM packages ORDER BY id').all();
@@ -95,7 +105,7 @@ app.post('/api/bookings',(req,res)=>{
  let total;
  if(kind==='guide'){
    const g=db.prepare('SELECT * FROM guides WHERE id=?').get(guideId);
-   if(!g)return res.status(404).json({error:'Guide not found'});
+   if(!g||g.available!==1)return res.status(404).json({error:'Guide not found'});
    total=g.price*Number(durationHours);
  }else{
    const p=db.prepare('SELECT * FROM packages WHERE id=?').get(packageId);
