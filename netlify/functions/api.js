@@ -1,9 +1,15 @@
 import { getStore } from '@netlify/blobs';
 
-const store = getStore('localloop-data');
+const store = getStore('localloop-data', { consistency: 'strong' }); // strong = always read the latest saved data
 const RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID || '';
 const RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || '';
 const SITE_URL = process.env.URL || '';
+// Admin routes (booking status changes, stats) need this token in the x-admin-token header.
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
+// Demo payments mark bookings as paid without charging anyone. Only for testing.
+const ALLOW_DEMO_PAYMENTS = process.env.ALLOW_DEMO_PAYMENTS === 'true' || process.env.CONTEXT === 'dev';
+// Browsers are only allowed from this origin (the site is same-origin through the /api redirect anyway).
+const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || SITE_URL || '*';
 
 const seedGuides = [
   { id: 1, name: 'Arun Kumar', city: 'Chennai', languages: ['English', 'Tamil', 'Hindi'], experience: '7 years', price: 1200, rating: 4.9, reviews: 128, specialties: ['Heritage', 'Food', 'Architecture'], bio: 'Local historian who loves turning Chennai walks into stories.', available: 1 },
@@ -32,7 +38,8 @@ const seedPackages = [
 ];
 async function getState(){const state=await store.get('state',{type:'json'});if(state){const existing=new Set((state.packages||[]).map(p=>p.id));const missing=seedPackages.filter(p=>!existing.has(p.id));if(missing.length){state.packages=[...(state.packages||[]),...missing];await store.setJSON('state',state)}return state}const initial={guides:seedGuides,packages:seedPackages,bookings:[],reviews:[]};await store.setJSON('state',initial);return initial}
 async function saveState(state){await store.setJSON('state',state)}
-function json(data,status=200){return new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','access-control-allow-origin':'*'}})}
+function json(data,status=200){return new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','access-control-allow-origin':ALLOWED_ORIGIN,'vary':'Origin'}})}
+function isAdmin(request){const given=request.headers.get('x-admin-token')||'';if(!ADMIN_TOKEN||given.length!==ADMIN_TOKEN.length)return false;let diff=0;for(let i=0;i<given.length;i++)diff|=given.charCodeAt(i)^ADMIN_TOKEN.charCodeAt(i);return diff===0}
 function bookingCode(){return 'LL-'+Date.now().toString(36).toUpperCase()+'-'+Math.floor(100+Math.random()*900)}
 function razorHeaders(){return {'Authorization':'Basic '+Buffer.from(`${RAZORPAY_KEY_ID}:${RAZORPAY_KEY_SECRET}`).toString('base64'),'Content-Type':'application/json'}}
 async function razorFetch(path,options={}){const response=await fetch(`https://api.razorpay.com/v1/${path}`,{...options,headers:{...razorHeaders(),...(options.headers||{})}});const data=await response.json();if(!response.ok)throw new Error(data.error?.description||'Razorpay API error');return data}
@@ -40,7 +47,7 @@ function signPayload(orderId,paymentId){return crypto.subtle.digest('SHA-256',ne
 async function hmacHex(secret,message){const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);const sig=await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(message));return [...new Uint8Array(sig)].map(x=>x.toString(16).padStart(2,'0')).join('')}
 export default async function handler(request){
  const url=new URL(request.url),path=url.pathname.replace(/^\/api\/?/,''),method=request.method.toUpperCase();
- if(method==='OPTIONS')return new Response(null,{status:204,headers:{'access-control-allow-origin':'*','access-control-allow-methods':'GET,POST,PATCH,OPTIONS','access-control-allow-headers':'Content-Type'}});
+ if(method==='OPTIONS')return new Response(null,{status:204,headers:{'access-control-allow-origin':ALLOWED_ORIGIN,'vary':'Origin','access-control-allow-methods':'GET,POST,PATCH,OPTIONS','access-control-allow-headers':'Content-Type,x-admin-token'}});
  try{
   const state=await getState();
   if(method==='GET'&&path==='health')return json({ok:true,service:'LocalLoop API (Netlify)',payments:RAZORPAY_KEY_ID?'razorpay':'demo'});
@@ -62,16 +69,16 @@ export default async function handler(request){
   if(method==='POST'&&path==='payments/create-order'){
    const {bookingCode}=await request.json();const booking=state.bookings.find(b=>b.bookingCode===bookingCode);if(!booking)return json({error:'Booking not found'},404);
    if(booking.paymentStatus==='PAID')return json({error:'Booking already paid'},400);
-   if(!RAZORPAY_KEY_ID||!RAZORPAY_KEY_SECRET){booking.status='CONFIRMED';booking.paymentStatus='DEMO_PAID';await saveState(state);return json({demo:true,keyId:null,amount:booking.advance*100,currency:'INR',bookingCode},200)}
+   if(!RAZORPAY_KEY_ID||!RAZORPAY_KEY_SECRET){if(!ALLOW_DEMO_PAYMENTS)return json({error:'Payments are not configured yet'},503);booking.status='CONFIRMED';booking.paymentStatus='DEMO_PAID';await saveState(state);return json({demo:true,keyId:null,amount:booking.advance*100,currency:'INR',bookingCode},200)}
    const order=await razorFetch('orders',{method:'POST',body:JSON.stringify({amount:booking.advance*100,currency:'INR',receipt:booking.bookingCode,notes:{bookingCode:booking.bookingCode,kind:booking.kind}})});
    booking.paymentOrderId=order.id;await saveState(state);return json({demo:false,keyId:RAZORPAY_KEY_ID,orderId:order.id,amount:order.amount,currency:order.currency,bookingCode})
   }
   if(method==='POST'&&path==='payments/verify'){
    const {bookingCode,razorpay_order_id,razorpay_payment_id,razorpay_signature}=await request.json();const booking=state.bookings.find(b=>b.bookingCode===bookingCode);if(!booking)return json({error:'Booking not found'},404);if(!RAZORPAY_KEY_SECRET)return json({error:'Payment gateway is not configured'},503);if(!booking.paymentOrderId||booking.paymentOrderId!==razorpay_order_id)return json({error:'Payment order mismatch'},400);const expected=await hmacHex(RAZORPAY_KEY_SECRET,`${razorpay_order_id}|${razorpay_payment_id}`);if(expected!==razorpay_signature)return json({error:'Payment signature verification failed'},400);booking.paymentId=razorpay_payment_id;booking.paymentStatus='PAID';booking.status='CONFIRMED';await saveState(state);return json({ok:true,message:'Payment verified'})
   }
-  if(method==='PATCH'&&bookingMatch){const body=await request.json();if(!['CONFIRMED','COMPLETED','CANCELLED'].includes(body.status))return json({error:'Invalid status'},400);const booking=state.bookings.find(b=>b.bookingCode===bookingMatch[1]);if(!booking)return json({error:'Booking not found'},404);booking.status=body.status;await saveState(state);return json({message:'Status updated'})}
+  if(method==='PATCH'&&bookingMatch){if(!isAdmin(request))return json({error:'Unauthorized'},401);const body=await request.json();if(!['CONFIRMED','COMPLETED','CANCELLED'].includes(body.status))return json({error:'Invalid status'},400);const booking=state.bookings.find(b=>b.bookingCode===bookingMatch[1]);if(!booking)return json({error:'Booking not found'},404);booking.status=body.status;await saveState(state);return json({message:'Status updated'})}
   if(method==='POST'&&path==='reviews'){const{bookingId,guideId,rating,comment=''}=await request.json();const booking=state.bookings.find(b=>b.id===Number(bookingId)&&b.status==='COMPLETED');if(!booking)return json({error:'Booking must be completed before reviewing'},400);if(!booking.guideId||Number(booking.guideId)!==Number(guideId))return json({error:'Invalid guide for this booking'},400);const review={id:state.reviews.length+1,bookingId:Number(bookingId),guideId:Number(guideId),rating:Number(rating),comment,createdAt:new Date().toISOString()};state.reviews.push(review);const guideReviews=state.reviews.filter(r=>r.guideId===Number(guideId));const guide=state.guides.find(g=>g.id===Number(guideId));if(guide){guide.rating=Number((guideReviews.reduce((s,r)=>s+r.rating,0)/guideReviews.length).toFixed(1));guide.reviews=guideReviews.length}await saveState(state);return json({message:'Review added'},201)}
-  if(method==='GET'&&path==='admin/stats')return json({guides:state.guides.length,packages:state.packages.length,bookings:state.bookings.length,revenue:state.bookings.filter(b=>b.status!=='CANCELLED').reduce((s,b)=>s+b.advance,0),paidOnline:state.bookings.filter(b=>b.paymentStatus==='PAID').reduce((s,b)=>s+b.advance,0)});
+  if(method==='GET'&&path==='admin/stats'){if(!isAdmin(request))return json({error:'Unauthorized'},401);return json({guides:state.guides.length,packages:state.packages.length,bookings:state.bookings.length,revenue:state.bookings.filter(b=>b.status!=='CANCELLED').reduce((s,b)=>s+b.advance,0),paidOnline:state.bookings.filter(b=>b.paymentStatus==='PAID').reduce((s,b)=>s+b.advance,0)})}
   return json({error:'Not found'},404)
  }catch(error){console.error(error);return json({error:'Server error',message:error.message},500)}
 }
