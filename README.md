@@ -40,3 +40,4 @@ POST /api/reviews
 GET /api/admin/stats
 
 This is a local MVP. Real authentication, production payment gateway, email/SMS, maps, guide verification and deployment should be added before public launch.
+
