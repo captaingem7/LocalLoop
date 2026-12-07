@@ -53,7 +53,14 @@ if(db.prepare('SELECT COUNT(*) c FROM packages').get().c===0){
 }
 
 const app=express();
-app.use(cors()); app.use(express.json());
+app.use(cors({origin:process.env.ALLOWED_ORIGIN||'http://localhost:5173'})); app.use(express.json());
+
+// Admin routes need an x-admin-token header matching ADMIN_TOKEN (set it in your shell or .env).
+const ADMIN_TOKEN=process.env.ADMIN_TOKEN||'';
+function requireAdmin(req,res,next){
+ if(!ADMIN_TOKEN||req.get('x-admin-token')!==ADMIN_TOKEN)return res.status(401).json({error:'Unauthorized'});
+ next();
+}
 
 app.get('/api/health',(req,res)=>res.json({ok:true,service:'LocalLoop API'}));
 
@@ -107,7 +114,7 @@ app.get('/api/bookings/:code',(req,res)=>{
  if(!b)return res.status(404).json({error:'Booking not found'});
  res.json(b);
 });
-app.patch('/api/bookings/:code/status',(req,res)=>{
+app.patch('/api/bookings/:code/status',requireAdmin,(req,res)=>{
  const allowed=['CONFIRMED','COMPLETED','CANCELLED'];
  if(!allowed.includes(req.body.status))return res.status(400).json({error:'Invalid status'});
  const r=db.prepare('UPDATE bookings SET status=? WHERE booking_code=?').run(req.body.status,req.params.code);
@@ -127,7 +134,7 @@ app.post('/api/reviews',(req,res)=>{
  tx(); res.status(201).json({message:'Review added'});
 });
 
-app.get('/api/admin/stats',(req,res)=>{
+app.get('/api/admin/stats',requireAdmin,(req,res)=>{
  const stats={
    guides:db.prepare('SELECT COUNT(*) c FROM guides').get().c,
    packages:db.prepare('SELECT COUNT(*) c FROM packages').get().c,
