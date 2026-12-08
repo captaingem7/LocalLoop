@@ -3,7 +3,9 @@ LocalLoop connects travellers with local guides and self-guided journeys across 
 
 **Live demo:** https://ocalloop.netlify.app
 
-<!-- Add 2-3 screenshots here, e.g. ![Home page](docs/home.png) -->
+![LocalLoop home page](docs/home.jpg)
+
+![Local guides page](docs/guides.jpg)
 
 ## Features
 
